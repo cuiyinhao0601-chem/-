@@ -98,7 +98,7 @@ input[type=range]::-moz-range-thumb{width:9px;height:9px;border-radius:50%;backg
 .preset:hover{border-color:rgba(104,201,248,.38);background:rgba(21,41,61,.65)}
 .preset b{display:block;font-size:10px;font-weight:550;color:#aec6db;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .preset span{display:block;margin-top:1px;font-family:var(--mono);font-size:7.5px;color:#536b83;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.point-tabs{display:flex;align-items:center;gap:3px}
+.point-tabs{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
 .point-tabs button{border:1px solid rgba(112,162,210,.16);border-radius:5px;background:rgba(12,23,36,.55);color:#718ba3;font-family:var(--mono);font-size:9px;padding:3px 7px;cursor:pointer}
 .point-tabs button:hover{border-color:var(--line-hot);color:#d9f6ff}
 .point-tabs button.active{border-color:rgba(101,199,244,.35);background:rgba(28,88,125,.26);color:#aceaff}
@@ -221,6 +221,14 @@ input[type=range]::-moz-range-thumb{width:9px;height:9px;border-radius:50%;backg
 .energy-row.active{color:#d6f2ff;background:rgba(39,101,140,.18);border-radius:3px}
 .energy-row b{font-weight:500;text-align:right}
 .energy-note{margin-top:6px;font-size:8px;line-height:1.55;color:#557089}
+.energy-expect{margin-top:8px;padding-top:8px;border-top:1px solid rgba(118,174,221,.12)}
+.ee-row{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:2.5px 0;font-size:9px;color:#7b93ab}
+.ee-row span{min-width:0}
+.ee-row b{font-family:var(--mono);font-size:9.5px;font-weight:500;color:#c9e2f0;text-align:right;white-space:nowrap}
+.ee-note{margin-top:3px;font-size:8px;line-height:1.55;color:#557089}
+.ee-btn{appearance:none;width:100%;margin-top:7px;border:1px solid rgba(105,213,255,.28);border-radius:7px;background:rgba(19,53,78,.42);color:#bfeeff;font-family:var(--sans);font-size:10px;padding:6px 10px;cursor:pointer;letter-spacing:.02em;transition:.15s}
+.ee-btn:hover:not(:disabled){border-color:rgba(105,213,255,.62);background:rgba(27,83,118,.5);color:#fff}
+.ee-btn:disabled{opacity:.45;cursor:default}
 .guide{margin-top:10px;padding:9px 10px;border:1px solid rgba(112,174,222,.11);border-radius:9px;background:rgba(8,16,26,.36);font-size:9px;line-height:1.65;color:#7189a0}
 .guide b{color:#a9c7dc;font-weight:500}
 @media(max-width:1220px){.layout{grid-template-columns:300px minmax(0,1fr) 300px}.brand h1{font-size:19px}.top-note{display:none}}
@@ -297,7 +305,7 @@ input[type=range]::-moz-range-thumb{width:9px;height:9px;border-radius:50%;backg
 
       <div class="section">
         <div class="section-head"><span>显示</span><span class="hint">display</span></div>
-        <div class="point-tabs" id="pointTabs"><button type="button" data-points="20000">20k</button><button type="button" data-points="30000" class="active">30k</button><button type="button" data-points="50000">50k</button><button type="button" data-points="80000">80k</button><button type="button" data-points="120000">120k</button><span class="hint" style="margin-left:auto">点数</span></div>
+        <div class="point-tabs" id="pointTabs"><button type="button" data-points="20000">20k</button><button type="button" data-points="30000" class="active">30k</button><button type="button" data-points="50000">50k</button><button type="button" data-points="80000">80k</button><button type="button" data-points="120000">120k</button><button type="button" data-points="200000" title="大点数：采样在后台 Worker，渲染走离屏光栅化">200k</button><button type="button" data-points="300000" title="极致点数：采样在后台 Worker，渲染走离屏光栅化；拖拽时自动降采样">300k</button><span class="hint" style="margin-left:auto">点数</span></div>
         <button class="tool-row on" type="button" id="axesBtn"><span>显示 XYZ 轴</span><b>on</b></button>
         <button class="tool-row" type="button" id="rotateBtn"><span>自动旋转</span><b>off</b></button>
         <button class="tool-row on" type="button" id="autoResetBtn" title="停止拖动/缩放 8 秒后自动回到默认视角"><span>自动重置视角</span><b>8s</b></button>
@@ -353,6 +361,15 @@ input[type=range]::-moz-range-thumb{width:9px;height:9px;border-radius:50%;backg
         <div class="energy-gap" id="energyGap"></div>
         <div class="energy-table" id="energyTable"></div>
         <div class="energy-note" id="energyNote">类氢 Z = 1：同一 n 的 s/p/d 简并，能量只由 n 决定；真实多电子原子或配体场会使能级移动/分裂。</div>
+        <div class="energy-expect" id="energyExpect">
+          <div class="ee-row"><span id="eeValueLabel">能量期望 ⟨E⟩ = Σ|cᵢ|²·E<sub>nᵢ</sub></span><b id="eeValue">—</b></div>
+          <div class="ee-note" id="eeDegNote"></div>
+          <div class="ee-row"><span>固定当前 Z · 最低壳层</span><b id="eeFixed">—</b></div>
+          <div class="ee-row"><span>参数扫描最低 · n × Z</span><b id="eeScan">—</b></div>
+          <div class="ee-note" id="eeScanNote"></div>
+          <button class="ee-btn" type="button" id="minEnergyBtn" title="把壳层 n 设为当前 Z 下能量最低的壳层；Z_eff 是模型参数，保持不变">跳到最低能量态</button>
+          <div class="ee-note" id="eeJumpNote"></div>
+        </div>
       </div>
 
       <div class="sym-card">
@@ -370,7 +387,7 @@ input[type=range]::-moz-range-thumb{width:9px;height:9px;border-radius:50%;backg
 
       <div class="stats" id="stats"></div>
 
-      <div class="guide"><b>读图：</b>点云按 |ψ|² 分布；橙色/青色表示波函数正/负相位。能级图随当前模型更新；O<sub>h</sub> 分量分类是参考。真实多电子/配体场会使能级移动或分裂。</div>
+      <div class="guide"><b>读图：</b>点云按 |ψ|² 分布；橙色/青色表示波函数正/负相位。能级图随当前模型更新；O<sub>h</sub> 分量分类是参考。真实多电子/配体场会使能级移动或分裂。<br><b>能量模型：</b>类氢 E<sub>n</sub> = −13.605693·Z²/n² eV，归一化叠加态 ⟨E⟩ = Σ|cᵢ|²·E<sub>nᵢ</sub>；本页 9 个基函数同属一个壳层，s/p/d 简并，改变权重不改变 ⟨E⟩。这是单电子类氢模型，不是多电子真实原子；Z<sub>eff</sub> 为屏蔽近似，能量随 Z² 单调下降，扫描最小值在 Z 上限取得，是模型参数的平凡结果，不代表真实物理优化。</div>
     </aside>
   </main>
 </div>
@@ -403,6 +420,69 @@ const ENERGY_N = [1, 2, 3, 4, 5, 6];
 const shellL = n => 2.8 * n * n + 3;
 const viewL = (n, z = 1) => shellL(n) / z;
 const energyOf = (n, z = 1) => -ENERGY_EV * z * z / (n * n);
+
+/* ---------- 能量期望值与可调参数扫描 ----------
+   类氢模型 E_n = −13.605693·Z²/n² eV；归一化叠加态 ⟨E⟩ = Σ|cᵢ|²·E_{nᵢ}。
+   本页 9 个基函数与主组合共用同一壳层 n（psiAtWorld 里 radialR(a.n,…)），
+   同一 n 的 s/p/d 在类氢模型下简并，因此 ⟨E⟩ = E_n，与权重无关——如实展示，不造随权重变化的假能量。 */
+function energyExpectation(a) {
+  let e = 0;
+  const shells = new Set();
+  for (let i = 0; i < 9; i++) {
+    const w = a.c[i] * a.c[i];
+    if (w <= 0) continue;
+    const ni = a.n; // 基函数所属壳层：与主组合同一 n
+    e += w * energyOf(ni, a.z);
+    shells.add(ni);
+  }
+  return { e, shells: [...shells], degenerate: shells.size <= 1 };
+}
+function zeffScanValues() {
+  const el = $('#zeffRange');
+  const min = Number(el.min), max = Number(el.max), step = Number(el.step) || 0.1;
+  const count = Math.max(0, Math.round((max - min) / step));
+  const out = [];
+  for (let i = 0; i <= count; i++) out.push(Math.round((min + i * step) * 1e6) / 1e6);
+  return out;
+}
+function scanMinEnergy(a) {
+  const zs = a.model === 'H' ? [1] : zeffScanValues();
+  let best = null, bestFixed = null;
+  for (const n of ENERGY_N) {
+    const ef = energyOf(n, a.z);
+    if (!bestFixed || ef < bestFixed.e) bestFixed = { n, z: a.z, e: ef };
+    for (const z of zs) {
+      const e = energyOf(n, z);
+      if (!best || e < best.e) best = { n, z, e };
+    }
+  }
+  return { best, bestFixed, zCount: zs.length, zMin: zs[0], zMax: zs[zs.length - 1] };
+}
+function renderEnergyExpect(a, info) {
+  const { exp, hybridView, noState } = info;
+  const scan = scanMinEnergy(a);
+  $('#eeValueLabel').innerHTML = hybridView
+    ? '能量期望 ⟨E⟩ · 杂化成员（固定 n=2, Z=1）'
+    : '能量期望 ⟨E⟩ = Σ|cᵢ|²·E<sub>nᵢ</sub>';
+  $('#eeValue').textContent = noState ? '—（空组合）' : `${exp.e.toFixed(3)} eV`;
+  $('#eeDegNote').textContent = hybridView
+    ? 'sp/sp²/sp³ 杂化是同一壳层（n=2）内的酉变换：类氢模型下 2s/2p 简并，杂化不改变能量；杂化的意义在方向性与成键，不在能量。杂化视图固定 n=2、Z=1，不受左侧 n/Z_eff 影响。'
+    : noState
+      ? '当前 ψ=0（空组合），没有可归一化的态，能量期望无定义。'
+      : exp.degenerate
+        ? `9 个基函数同属壳层 n=${a.n}：类氢模型下同一 n 的 s/p/d 简并，⟨E⟩ = E_n，改变权重不改变能量。`
+        : '分量跨不同壳层，⟨E⟩ 按各分量 |cᵢ|² 加权求和。';
+  $('#eeFixed').textContent = `n=${scan.bestFixed.n} · ${scan.bestFixed.e.toFixed(3)} eV`;
+  $('#eeScan').textContent = `n=${scan.best.n} · ${a.model === 'H' ? 'Z=1' : 'Z_eff=' + scan.best.z.toFixed(1)} · ${scan.best.e.toFixed(3)} eV`;
+  $('#eeScanNote').textContent = a.model === 'H'
+    ? '扫描范围 n∈{1…6}，Z=1 固定。E∝−Z²/n²：固定 Z 时最低壳层恒为 n=1；电离能 I=−E_n，⟨r⟩∝n²/Z——能量越低轨道越紧缩。'
+    : `扫描范围 n∈{1…6} × Z_eff∈[${scan.zMin.toFixed(1)}, ${scan.zMax.toFixed(1)}]（步长 ${Number($('#zeffRange').step) || 0.1}，共 ${scan.zCount} 个取值）。Z_eff 是模型参数，能量随 Z² 单调下降，最小值在 Z 上限取得，不代表真实物理优化；固定当前 Z_eff 时最低壳层为 n=1。电离能 I=−E_n；⟨r⟩∝n²/Z_eff。`;
+  const btn = $('#minEnergyBtn');
+  btn.textContent = `跳到最低能量态 · n=${scan.bestFixed.n}`;
+  btn.disabled = a.n === scan.bestFixed.n;
+  $('#eeJumpNote').textContent = '按钮只把壳层切到当前 Z 下能量最低的 n（保持 Z_eff 不变）：Z_eff 是屏蔽模型参数而非物理自由度，不做“优化”。'
+    + (typeof hybridEnergyExpectation === 'function' ? '杂化（多轨道）视图固定 n=2、Z=1，不受此按钮影响。' : '');
+}
 
 const ORB = [
   { key: 's',    sub: '',     l: 0, group: 'a1g', tagClass: 'a1', tag: 'a1g', color: '#ffd18a', label: 's' },
@@ -742,14 +822,20 @@ function renderUI() {
   $('#energyNote').textContent = a.model === 'H'
     ? '类氢 Z = 1：同一 n 的 s/p/d 简并，能量只由 n 决定；真实多电子原子或配体场会使能级移动/分裂。'
     : '屏蔽类氢近似：同一 Z_eff 作用于 s/p/d，能级按 −13.606 Z_eff²/n² 计算；真实多电子原子需 SCF 逐轨道处理。';
+  const hybridView = state.view === 'hybrid' && typeof hybridEnergyExpectation === 'function';
+  const exp = hybridView ? hybridEnergyExpectation() : energyExpectation(a);
+  const noState = a.zero && !hybridView;
   $('#stats').innerHTML = [
     ['能层', shellLabel(a.n)],
     ['能层能量', `${energyOf(a.n, a.z).toFixed(3)} eV`],
+    ['能量期望 ⟨E⟩', noState ? '—' : `${exp.e.toFixed(3)} eV`],
+    ['电离能 −⟨E⟩', noState ? '—' : `${(-exp.e).toFixed(3)} eV`],
     ['分量数', `${a.nonzero.length} / 9`],
     ['l 种类', [a.lw.s > 1e-4 && 's', a.lw.p > 1e-4 && 'p', a.lw.d > 1e-4 && 'd'].filter(Boolean).join(' + ') || '—'],
     ['平均半径 ⟨r⟩', `${a.meanR.toFixed(2)} a₀`],
     ['宇称', a.parity]
   ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join('');
+  renderEnergyExpect(a, { exp, hybridView, noState });
   drawEnergyChart();
   if (!$('#overview').hidden) renderOverview();
 }
@@ -762,7 +848,11 @@ function scheduleCloud() {
     setStatus('采样中…', true);
     requestAnimationFrame(() => {
       if (state.view !== '3d') return;
-      try { buildCloud(); setStatus(`${(state.points / 1000).toFixed(0)}k 点 · 就绪`, false); drawScene(); }
+      try {
+        const done = buildCloud();
+        if (done) { setStatus(`${(state.points / 1000).toFixed(0)}k 点 · 就绪`, false); drawScene(); }
+        else setStatus(`${(state.points / 1000).toFixed(0)}k 点 · 后台采样中…`, true);
+      }
       catch (err) { console.error(err); setStatus('采样失败 · 降低点数重试', false); }
     });
   }, 70);
@@ -784,12 +874,8 @@ function setStatus(text, busy) {
   $('#statusText').textContent = text;
 }
 
-function buildCloud() {
-  const a = state.analysis;
-  if (!a) return;
-  if (a.zero) { state.cloud = null; return; }
-  const key = `${a.n}|${a.z.toFixed(3)}|${a.c.map(v => v.toFixed(6)).join(',')}|${state.points}`;
-  if (state.cloudKey === key && state.cloud) return;
+/* 同步采样实现：既是 Worker 版的算法单一来源，也是无 Worker 环境的回落路径 */
+function sampleCloud(a, nPts, seed = 0x9e3779b9) {
   const L = viewL(a.n, a.z);
   const res = a.n >= 6 ? 56 : a.n === 5 ? 54 : a.n === 4 ? 52 : 50;
   const N = res * res * res;
@@ -812,11 +898,10 @@ function buildCloud() {
       }
     }
   }
-  if (!(total > 0)) { state.cloud = null; return; }
-  const nPts = state.points;
+  if (!(total > 0)) return null;
   const pos = new Float32Array(nPts * 3);
   const signs = new Int8Array(nPts);
-  const rand = mulberry32(0x9e3779b9);
+  const rand = mulberry32(seed);
   for (let p = 0; p < nPts; p++) {
     const target = rand() * total;
     let lo = 0, hi = N - 1;
@@ -835,8 +920,126 @@ function buildCloud() {
     pos[k] = jx; pos[k + 1] = jy; pos[k + 2] = jz;
     signs[p] = field[cell] >= 0 ? 1 : -1;
   }
-  state.cloud = { pos, signs, count: nPts };
-  state.cloudKey = key;
+  return { pos, signs, count: nPts };
+}
+
+/* ===== @worker-sampling：网格场 + CDF 抽样移出主线程 =====
+   Worker 源码直接取自本页的 fact/radialNorm/laguerre/radialR/psiAtWorld/mulberry32，
+   物理与随机数序列保持单一来源，输出与同步版逐元素一致；
+   无 Worker 环境（或组件缺失）自动回落到上面的 sampleCloud。
+   注意：ChemPerf 注入块在本文件更靠后位置，故这里全部惰性初始化。 */
+let cloudSampler = null, cloudSamplerTried = false, cloudCache = null;
+let cloudJob = 0, cloudPendingKey = '';
+function cloudWorkerBody() {
+  return [
+    'const SQRT3 = ' + SQRT3 + ', K_S = ' + K_S + ', K_P = ' + K_P + ', K_D = ' + K_D + ';',
+    'const FACT = [1]; const radialNormCache = new Map();',
+    fact.toString(), radialNorm.toString(), laguerre.toString(), radialR.toString(),
+    psiAtWorld.toString(), mulberry32.toString(),
+    'const a = payload.a, L = payload.L, res = payload.res, nPts = payload.nPts;',
+    'const N = res * res * res, step = 2 * L / (res - 1);',
+    'const field = new Float32Array(N), cdf = new Float64Array(N + 1);',
+    'let total = 0, i = 0;',
+    'for (let z = 0; z < res; z++) { const wz = -L + z * step;',
+    '  for (let y = 0; y < res; y++) { const wy = -L + y * step;',
+    '    for (let x = 0; x < res; x++, i++) { const wx = -L + x * step;',
+    '      const r = Math.hypot(wx, wy, wz);',
+    '      const v = r > L ? 0 : psiAtWorld(a, wx, wy, wz);',
+    '      field[i] = v; total += v * v; cdf[i + 1] = total; } } }',
+    'if (!(total > 0)) return { data: null };',
+    'const pos = new Float32Array(nPts * 3), signs = new Int8Array(nPts);',
+    'const rand = mulberry32(payload.seed);',
+    'for (let p = 0; p < nPts; p++) {',
+    '  const target = rand() * total;',
+    '  let lo = 0, hi = N - 1;',
+    '  while (lo < hi) { const mid = (lo + hi) >> 1; if (cdf[mid + 1] < target) lo = mid + 1; else hi = mid; }',
+    '  const cell = lo, ix = cell % res, iy = Math.floor(cell / res) % res, iz = Math.floor(cell / (res * res));',
+    '  const jx = -1 + (ix + rand()) * 2 / res;',
+    '  const jy = -1 + (iy + rand()) * 2 / res;',
+    '  const jz = -1 + (iz + rand()) * 2 / res;',
+    '  const k = p * 3;',
+    '  pos[k] = jx; pos[k + 1] = jy; pos[k + 2] = jz;',
+    '  signs[p] = field[cell] >= 0 ? 1 : -1;',
+    '}',
+    'return { data: { pos: pos, signs: signs, count: nPts }, __transfer: [pos.buffer, signs.buffer] };'
+  ].join('\n');
+}
+function getCloudSampler() {
+  if (cloudSamplerTried) return cloudSampler;
+  cloudSamplerTried = true;
+  if (typeof Worker === 'undefined' || !window.ChemPerf || !window.ChemPerf.createInlineWorker) return null;
+  try {
+    cloudSampler = window.ChemPerf.createInlineWorker(new Function('payload', cloudWorkerBody()));
+  } catch (err) {
+    console.error('点云 Worker 初始化失败，回落主线程采样', err);
+    cloudSampler = null;
+  }
+  return cloudSampler;
+}
+function getCloudCache() {
+  if (!cloudCache) {
+    cloudCache = (window.ChemPerf && window.ChemPerf.createLRUCache)
+      ? window.ChemPerf.createLRUCache(24) : new Map();
+  }
+  return cloudCache;
+}
+function sampleCloudAsync(a, nPts, seed) {
+  const sampler = getCloudSampler();
+  if (!sampler) return Promise.resolve(sampleCloud(a, nPts, seed));
+  const L = viewL(a.n, a.z);
+  const res = a.n >= 6 ? 56 : a.n === 5 ? 54 : a.n === 4 ? 52 : 50;
+  return sampler.run({
+    a: { n: a.n, z: a.z, c: Array.from(a.c) },
+    L: L, res: res, nPts: nPts, seed: seed == null ? 0x9e3779b9 : seed
+  }).then(r => (r && r.count) ? { pos: r.pos, signs: r.signs, count: r.count } : null);
+}
+function cloudKeyOf(a, points) {
+  return `${a.n}|${a.z.toFixed(3)}|${a.c.map(v => v.toFixed(6)).join(',')}|${points}`;
+}
+/* 返回 true = 已同步就绪；false = 已交给 Worker，完成后自行置脏重绘 */
+function buildCloud() {
+  const a = state.analysis;
+  if (!a) return true;
+  if (a.zero) { state.cloud = null; state.cloudKey = ''; cloudPendingKey = ''; return true; }
+  const key = cloudKeyOf(a, state.points);
+  if (state.cloudKey === key && state.cloud) return true;
+  const cache = getCloudCache();
+  const hit = cache.get(key);
+  if (hit) { state.cloud = hit; state.cloudKey = key; return true; }
+  if (!getCloudSampler()) {
+    state.cloud = sampleCloud(a, state.points);
+    state.cloudKey = key;
+    if (state.cloud) cache.set(key, state.cloud);
+    return true;
+  }
+  if (cloudPendingKey === key) return false;
+  cloudPendingKey = key;
+  const job = ++cloudJob;
+  const points = state.points;
+  sampleCloudAsync(a, points).then(cloud => {
+    if (job !== cloudJob) return;           // 已被更新的请求取代，丢弃过期结果
+    cloudPendingKey = '';
+    if (!cloud) {
+      state.cloud = null; state.cloudKey = '';
+      setStatus('该组合密度为零', false); state.dirty = true;
+      return;
+    }
+    cache.set(key, cloud);
+    state.cloud = cloud; state.cloudKey = key;
+    setStatus(`${(points / 1000).toFixed(0)}k 点 · 就绪`, false);
+    state.dirty = true;
+  }).catch(err => {
+    if (job !== cloudJob) return;
+    cloudPendingKey = '';
+    console.error(err);
+    try {
+      state.cloud = sampleCloud(a, points); state.cloudKey = key;
+      if (state.cloud) cache.set(key, state.cloud);
+      setStatus(`${(points / 1000).toFixed(0)}k 点 · 就绪`, false);
+      state.dirty = true;
+    } catch (e2) { console.error(e2); setStatus('采样失败 · 降低点数重试', false); }
+  });
+  return false;
 }
 
 /* ---------- camera ---------- */
@@ -1706,6 +1909,11 @@ function bindUI() {
   $('#energyTable').addEventListener('click', ev => {
     const row = ev.target.closest('[data-n]');
     if (row) applyShell(Number(row.dataset.n));
+  });
+  $('#minEnergyBtn').addEventListener('click', () => {
+    const a = state.analysis; if (!a) return;
+    const { bestFixed } = scanMinEnergy(a);
+    applyShell(bestFixed.n); // 保持当前 Z_eff：Z 是模型参数，不随按钮“优化”
   });
   $('#axesBtn').addEventListener('click',()=>{state.axes=!state.axes;$('#axesBtn').classList.toggle('on',state.axes);$('#axesBtn b').textContent=state.axes?'on':'off';drawScene();});
   $('#rotateBtn').addEventListener('click',()=>{state.auto=!state.auto;$('#rotateBtn').classList.toggle('on',state.auto);$('#rotateBtn b').textContent=state.auto?'on':'off';});

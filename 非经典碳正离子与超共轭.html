@@ -2942,6 +2942,15 @@ function solve(l){
  r.populations=r.vectors[0].map(x=>2*x*x);r.totalEnergy=2*r.values[0];r.H=H;return r;
 }
 for(let i=0;i<=100;i++)modelCache.push(solve(i/100));
+/* 最低能量扫描：E(λ)=2ε₁=−2√(1+λ²) 在 λ∈[0,1] 单调下降，解析最小值在端点 λ=1（E=−2√2）。
+   这里用 401 点网格（步长 0.0025）做真实数值扫描复核最小值位置，不硬编码答案。
+   modelCache 的 101 点（步长 0.01）已含端点 λ=1，对单调函数而言端点即最小值，网格密度足够；
+   加密到 401 点仅作数值复核，不改动 modelCache 的 0–100 桶结构（点云 Worker 仍按原桶采样）。 */
+const energyScan=(function(){
+ let best={l:0,E:solve(0).totalEnergy};
+ for(let i=1;i<=400;i++){const l=i/400,E=solve(l).totalEnergy;if(E<best.E)best={l,E};}
+ return best;
+})();
 const N=40,lo=-4,step=8/N,dv=step**3,volume=N**3;
 const gx=new Float32Array(volume*3),raws=[new Float64Array(volume),new Float64Array(volume),new Float64Array(volume)];
 // Even/odd channels preserve exchange symmetry on the Cartesian grid.
@@ -2982,29 +2991,109 @@ function sigmaValue(x,y,z){return (sigmaSeed(x,y,z)-dot(sigmaProjection,basis(x,
 function basis(x,y,z){const v=raw(x,y,z);return transform.map(t=>dot(t,v));}
 function psi(x,y,z,c){return dot(basis(x,y,z),c);}
 function density(x,y,z,l){const p=psi(x,y,z,solve(l).vectors[0]);return 2*(p*p+sigmaValue(x,y,z)**2);}
-const cloudCache=new Map();
+/* —— 电子云采样：缓存优先 + 内联 Worker 异步补齐；无 Worker/组件缺失时回落主线程同步。
+   采样核心只有一份（ncWorkerFn），Worker 与同步回落调用同一函数，数值行为完全一致。 —— */
+const cloudCache=(window.ChemPerf&&ChemPerf.createLRUCache)?ChemPerf.createLRUCache(128):(function(){
+ const m=new Map();return{
+  get(k){if(!m.has(k))return undefined;const v=m.get(k);m.delete(k);m.set(k,v);return v;},
+  set(k,v){if(m.has(k))m.delete(k);else if(m.size>=128)m.delete(m.keys().next().value);m.set(k,v);return v;},
+  has(k){return m.has(k);}
+ };
+})();
 function rawWeights(c){return [0,1,2].map(j=>c[0]*transform[0][j]+c[1]*transform[1][j]+c[2]*transform[2][j]);}
 function fastPsi(x,y,z,w){return dot(raw(x,y,z),w);}
+/* 采样核心：用 toString 复用场景里的 dot/raw/fastPsi 源码（不重写物理公式），
+   构造一个自包含函数。payload.init 一次性装入网格（跨消息状态存 globalThis.__ncGrid）；
+   否则按 {bucket,orbital,count,densityMode} 采样，返回 {data:{pos,signs},__transfer:[...]}。
+   CDF 累积、xorshift 种子 0x724f231、分层线性游标、densityMode&&b===100 镜像、fastPsi 相位判定
+   与原 getCloud 逐行一致。 */
+const ncWorkerFn=(function(){
+ const src='return function(payload){\n'
+ +'"use strict";\n'
+ +'const dot='+dot.toString()+';\n'
+ +'const raw='+raw.toString()+';\n'
+ +'const fastPsi='+fastPsi.toString()+';\n'
+ +'let g=globalThis.__ncGrid;\n'
+ +'if(payload.init){g=globalThis.__ncGrid=payload.init;return {ready:true};}\n'
+ +'const b=payload.bucket,o=payload.orbital,count=payload.count,densityMode=payload.densityMode;\n'
+ +'const c=g.vectors[b][o];\n'
+ +'const w=[0,1,2].map(j=>c[0]*g.transform[0][j]+c[1]*g.transform[1][j]+c[2]*g.transform[2][j]);\n'
+ +'const cdf=new Float64Array(g.volume);let sum=0;\n'
+ +'for(let i=0;i<g.volume;i++){const v=c[0]*g.fields[0][i]+c[1]*g.fields[1][i]+c[2]*g.fields[2][i];sum+=v*v+(densityMode?g.sigmaGrid[i]**2:0);cdf[i]=sum;}\n'
+ +'let seed=0x724f231;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};\n'
+ +'const pos=new Float32Array(count*3),signs=new Int8Array(count);let cell=0;\n'
+ +'for(let n=0;n<count;n++){\n'
+ +' const target=(n+rand())/count*sum;while(cell<g.volume-1&&cdf[cell]<target)cell++;\n'
+ +' const k=cell*3;for(let j=0;j<3;j++)pos[n*3+j]=g.gx[k+j]+(rand()-.5)*g.step;\n'
+ +' signs[n]=fastPsi(pos[n*3],pos[n*3+1],pos[n*3+2],w)>=0?1:-1;\n'
+ +'}\n'
+ +'if(densityMode&&b===100){for(let i=1;i<count;i+=2){pos[3*i]=-pos[3*(i-1)];pos[3*i+1]=pos[3*(i-1)+1];pos[3*i+2]=pos[3*(i-1)+2];}}\n'
+ +'return {data:{pos:pos,signs:signs},__transfer:[pos.buffer,signs.buffer]};\n'
+ +'}';
+ return new Function(src)();
+})();
+/* 主线程回落网格：引用原始数组（二维截面 sliceImage 等仍用主线程这份），供同步采样/Worker 失效降级 */
+globalThis.__ncGrid={volume:volume,step:step,N:N,lo:lo,gx:gx,fields:fields,sigmaGrid:sigmaGrid,transform:transform,vectors:modelCache.map(m=>m.vectors)};
+function ncSampleSync(b,o,count,densityMode){
+ const res=ncWorkerFn({bucket:b,orbital:o,count:count,densityMode:densityMode});
+ return res.data;
+}
+function ncMakeClouds(pos,signs,count){
+ return{
+  orbital:{pos:pos,signs:signs,count:count,posColor:POS,negColor:NEG,alpha:.32,size:1.8},
+  density:{pos:pos,signs:new Int8Array(count).fill(1),count:count,posColor:DEN,negColor:DEN,alpha:.32,size:1.8}
+ };
+}
+let ncWorker=null,ncTaskSeq=0,ncLastDemand='';
+const ncInflight=new Set();
+/* 云补齐后的最小重绘：只重画 3D 视窗（api.draw → draw3D），图表/截面不依赖云缓存 */
+function ncRedraw(){const a=window.ChemVis&&window.ChemVis.api;if(a&&a.draw)a.draw();}
+/* 占位：取同轨道/点数/模式下最近已缓存桶的云（LRU.get 顺带刷新热度）；都没有则 null */
+function ncNearest(b,o,count,densityMode){
+ for(let d=1;d<=100;d++){
+  for(let s=0;s<2;s++){const bb=s?b+d:b-d;if(bb<0||bb>100)continue;
+   const hit=cloudCache.get([bb,o,count,densityMode].join('|'));
+   if(hit)return densityMode?hit.density:hit.orbital;}
+ }
+ return null;
+}
+(function ncInitWorker(){
+ if(typeof Worker==='undefined'||typeof Blob==='undefined'||typeof URL==='undefined')return;
+ if(!(window.ChemPerf&&ChemPerf.createInlineWorker))return;
+ try{
+  ncWorker=ChemPerf.createInlineWorker(ncWorkerFn);
+  /* 一次性把网格副本 transfer 给 Worker；主线程保留原件 */
+  const init={volume:volume,step:step,N:N,lo:lo,gx:gx.slice(),fields:fields.map(f=>f.slice()),sigmaGrid:sigmaGrid.slice(),transform:transform.map(t=>t.slice()),vectors:modelCache.map(m=>m.vectors.map(v=>v.slice()))};
+  const transfer=[init.gx.buffer,init.sigmaGrid.buffer].concat(init.fields.map(f=>f.buffer));
+  ncWorker.run({init:init},transfer).catch(function(){ncWorker=null;});
+ }catch(e){ncWorker=null;}
+})();
 function getCloud(l,orbital,count,densityMode){
  const b=Math.round(bound(l)*100),o=densityMode?0:Math.max(0,Math.min(2,orbital|0)),key=[b,o,count,densityMode].join('|');
- if(cloudCache.has(key)){const hit=cloudCache.get(key);cloudCache.delete(key);cloudCache.set(key,hit);return densityMode?hit.density:hit.orbital;}
- const c=modelCache[b].vectors[o],w=rawWeights(c),cdf=new Float64Array(volume);let sum=0;
- for(let i=0;i<volume;i++){const v=c[0]*fields[0][i]+c[1]*fields[1][i]+c[2]*fields[2][i];sum+=v*v+(densityMode?sigmaGrid[i]**2:0);cdf[i]=sum;}
- let seed=0x724f231;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
- const pos=new Float32Array(count*3),signs=new Int8Array(count);let cell=0;
- // Stratified quantiles are increasing: one linear CDF traversal, no binary search per point.
- for(let n=0;n<count;n++){
-  const target=(n+rand())/count*sum;while(cell<volume-1&&cdf[cell]<target)cell++;
-  const k=cell*3;for(let j=0;j<3;j++)pos[n*3+j]=gx[k+j]+(rand()-.5)*step;
-  signs[n]=fastPsi(pos[n*3],pos[n*3+1],pos[n*3+2],w)>=0?1:-1;
+ ncLastDemand=key;
+ const hit=cloudCache.get(key);
+ if(hit)return densityMode?hit.density:hit.orbital;
+ if(!ncWorker){ /* 无 Worker/组件缺失：原同步路径，功能不退化 */
+  const data=ncSampleSync(b,o,count,densityMode),pair=ncMakeClouds(data.pos,data.signs,count);
+  cloudCache.set(key,pair);return densityMode?pair.density:pair.orbital;
  }
- if(densityMode&&b===100){
-  for(let i=1;i<count;i+=2){pos[3*i]=-pos[3*(i-1)];pos[3*i+1]=pos[3*(i-1)+1];pos[3*i+2]=pos[3*(i-1)+2];}
+ /* 缓存优先 + 异步补齐：不阻塞，先返回占位，结果回来写缓存并触发重绘 */
+ if(!ncInflight.has(key)){ /* 同键在途不重复发请求 */
+  ncInflight.add(key);const id=++ncTaskSeq;
+  ncWorker.run({bucket:b,orbital:o,count:count,densityMode:densityMode}).then(function(data){
+   ncInflight.delete(key);
+   if(id!==ncTaskSeq)return; /* 竞态：已有更新请求，过期结果丢弃（不写缓存、不重绘） */
+   const pair=ncMakeClouds(data.pos,data.signs,count);
+   cloudCache.set(key,pair);
+   if(key===ncLastDemand)ncRedraw();
+  }).catch(function(){
+   ncInflight.delete(key);ncWorker=null; /* Worker 失效：降级主线程同步 */
+   const data=ncSampleSync(b,o,count,densityMode),pair=ncMakeClouds(data.pos,data.signs,count);
+   cloudCache.set(key,pair);
+   if(key===ncLastDemand)ncRedraw();
+  });
  }
- const orbitalCloud={pos,signs,count,posColor:POS,negColor:NEG,alpha:.32,size:1.8};
- const densityCloud={pos,signs:new Int8Array(count).fill(1),count,posColor:DEN,negColor:DEN,alpha:.32,size:1.8};
- if(cloudCache.size>=128)cloudCache.delete(cloudCache.keys().next().value);
- cloudCache.set(key,{orbital:orbitalCloud,density:densityCloud});return densityMode?densityCloud:orbitalCloud;
+ return ncNearest(b,o,count,densityMode);
 }
 const gridInfo={N,lo,step,dv,points:gx,fields,transform,sigmaGrid};
 window.NonclassicalModel={hamiltonian,solve,basis,psi,density,getCloud,fastPsi,rawWeights,gridInfo,atoms,edges};
@@ -3036,6 +3125,7 @@ V.registerScene({
  {type:'section',label:'耦合参数',hint:'λ ≠ 反应进度'},
  {type:'slider',key:'progress',label:'λ',min:0,max:1,step:.01,fmt:v=>v.toFixed(2),after:(s,a)=>{s.play.playing=false;a.commit();}},
  {type:'buttons',key:'progress',cols:3,options:[{v:0,label:'经典局域态',sub:'λ = 0'},{v:.5,label:'中间耦合',sub:'λ = 0.5'},{v:1,label:'桥式离域态',sub:'λ = 1'}]},
+ {type:'buttons',key:'progress',cols:1,options:[{v:energyScan.l,label:'跳到最低能量耦合',sub:'λ = '+energyScan.l.toFixed(2)+' · E = '+energyScan.E.toFixed(3)}],after:(s,a)=>{s.play.playing=false;a.commit();}},
  {type:'section',label:'显示方式',hint:'NUCLEI / ELECTRONS'},
   {type:'note',text:'绿色云显示 σ 电子对与桥式电子对的合计密度。三中心之间的成键用电子云表示，其余六条骨架键供定位。固定仅指本模型内不随 λ 改变，核点非真实尺寸。'},
  {type:'seg',key:'view',options:[{v:'nuclei',label:'核＋骨架'},{v:'density',label:'核＋离域电子'},{v:'orbital',label:'轨道相位'}]},
@@ -3045,7 +3135,7 @@ V.registerScene({
   {type:'checks',key:'nuclei',options:[1,2,3,4,5,6,7].map(i=>({k:'c'+i,label:'C'+i+' 核',color:[1,2,6].includes(i)?'#f4dfb0':'#9db4ca'}))},
   {type:'note',text:'隐藏碳核不会删除其电子贡献，也不会改变计算。只保留 C1/C2/C6 可聚焦三中心区域；其余碳目前只提供骨架定位。'},
   {type:'checks',key:'show',options:[{k:'cloud',label:'电子云图层',color:DEN},{k:'slice',label:'二维截面',color:NEG},{k:'bonds',label:'固定骨架键',color:'#9ab5c9'},{k:'labels',label:'固定原子编号',color:POS}]},
- {type:'seg',key:'points',options:[{v:3000,label:'流畅 3k'},{v:6000,label:'标准 6k'},{v:10000,label:'精细 10k'}]},
+ {type:'seg',key:'points',wrap:true,options:[{v:3000,label:'流畅 3k'},{v:6000,label:'标准 6k'},{v:10000,label:'精细 10k'},{v:30000,label:'超清 30k'},{v:60000,label:'极致 60k'}]},
  {type:'note',text:'能量为模型单位；非DFT、非真实势垒。几何与基函数为教学近似，细节见「模型说明」。'}];},
  quick(){return [{type:'seg',key:'view',options:[{v:'nuclei',label:'核＋骨架'},{v:'density',label:'核＋离域电子'},{v:'orbital',label:'轨道相位'}]},{type:'seg',key:'orbital',when:s=>s.view==='orbital',options:[{v:0,label:'ψ₁'},{v:1,label:'ψ₂'},{v:2,label:'ψ₃'}]}];},
  stages(){return [{p:0,label:'λ=0 局域'},{p:.5,label:'λ=0.5'},{p:1,label:'λ=1 离域'}];},
@@ -3054,7 +3144,7 @@ V.registerScene({
  atoms:atoms.map((p,i)=>({pos:p,r:[0,1,5].includes(i)?.14:.115,color:[0,1,5].includes(i)?'#ffe7b3':'#b7c9d8',label:''})).filter((a,i)=>!st.nuclei||st.nuclei['c'+(i+1)]!==false),
  bonds:st.show.bonds?edges.filter(([a,b])=>!((a===0&&b===1)||(a===5&&b===0))).filter(([a,b])=>!st.nuclei||(st.nuclei['c'+(a+1)]!==false&&st.nuclei['c'+(b+1)]!==false)).map(([a,b])=>({a:atoms[a],b:atoms[b],width:.026,color:'#9db4c9'})):[],
   labels:st.show.labels?atoms.map((p,i)=>({pos:p,offset:[0,-19],text:i===1&&st.progress===0?'C2⁺':'C'+(i+1),color:i===1&&st.progress===0?'#ffe098':'#cfe6f5',chip:false,size:i===1&&st.progress===0?15:12})).filter((a,i)=>!st.nuclei||st.nuclei['c'+(i+1)]!==false):[],
- clouds:st.show.cloud&&st.view!=='nuclei'?[getCloud(b,o,st.points,st.view==='density')]:[],
+ clouds:st.show.cloud&&st.view!=='nuclei'?[getCloud(b,o,st.points,st.view==='density')].filter(Boolean):[],
  legend:st.view==='nuclei'?[{color:'#ffe7b3',label:'碳核定位点 · 非真实核尺寸'}]:st.view==='density'?[{color:DEN,label:'两对电子的合计密度 · 4e'}]:[{color:POS,label:'ψ > 0'},{color:NEG,label:'ψ < 0 · 非电荷'}],
  tags:['λ 非反应进度','教学几何','非DFT'],
  readouts:[{label:'桥式占据 ψ₁ / ψ₂ / ψ₃',value:'2 / 0 / 0'},{label:'桥式子空间 E = 2ε₁',value:m.totalEnergy.toFixed(3)},{label:'相对 λ=0 的 ΔE',value:(m.totalEnergy+2).toFixed(3)},{label:'桥式电子布居总和',value:m.populations.reduce((a,b)=>a+b,0).toFixed(3)}],
